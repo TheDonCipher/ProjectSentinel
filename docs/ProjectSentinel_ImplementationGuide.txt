@@ -1,0 +1,372 @@
+# Project Sentinel: Developer Implementation Guide
+
+## 1. Introduction
+
+This guide provides a comprehensive walkthrough for implementing Project Sentinel, an automated, blockchain-wide smart contract vulnerability scanner. The objective is to build a scalable pipeline that systematically acquires contract bytecode, performs in-depth security analysis, and delivers actionable findings.
+
+The system architecture is composed of four primary layers designed for modularity and scalability:
+
+1.  Data Acquisition: Monitors a target blockchain to discover and fetch newly created smart contracts.
+2.  Decompilation & IR: Transforms raw bytecode into higher-level, analyzable representations.
+3.  Analysis Engine: A hybrid engine that uses Static (SAST), Dynamic (DAST), and pattern-matching techniques to identify vulnerabilities.
+4.  Reporting & Alerting: Aggregates findings, stores them in a database, and exposes them through a web UI and REST API.
+
+![System Architecture Diagram](https://r2.flowith.net/files/png/LCZ10-blockchain_vulnerability_scanner_architecture_index_0@1024x1024.png)
+
+---
+
+## 2. Development Environment Setup
+
+To build and run Project Sentinel, the following stack is required. All services should be containerized using Docker for consistency and scalability.
+
+| Component | Technology | Recommended Tools | Purpose |
+| :--- | :--- | :--- | :--- |
+| Language/Framework | Python 3.10+ | FastAPI, `web3.py` | Core application logic, analysis, and API backend. |
+| Language/Framework | Node.js (LTS) | `ethers.js`, React | Alternative for data acquisition; primary for the UI. |
+| Analysis Tools | Python Libraries | `slither-analyzer`, `mythril` | Core SAST and DAST engines. |
+| Database | PostgreSQL | `psycopg2` (Python), `pg` (Node) | Structured storage for findings, contracts, and scans. |
+| Message Queue | RabbitMQ / Kafka | `pika` (Python) | Decoupling data acquisition from the analysis engine. |
+| Containerization | Docker & Docker Compose| - | Local development and production deployment. |
+| Blockchain Node | EVM-Compatible RPC | Alchemy, Infura, or a local node | Source of on-chain data. |
+
+### Initial Setup Commands
+
+1.  Clone the repository and set up the environment:
+    ```bash
+    git clone <your-repo-url>
+    cd project-sentinel
+    python -m venv venv
+    source venv/bin/activate
+    pip install -r requirements.txt
+    ```
+2.  Start services with Docker Compose:
+    ```bash
+    # Ensure you have a docker-compose.yml file defining postgres, rabbitmq, etc.
+    docker-compose up -d
+    ```
+
+---
+
+## 3. Module Implementation (Phase-by-Phase)
+
+Follow this build order, which aligns with the project's data flow and development roadmap.
+
+### Phase 1: Data Acquisition Module
+
+Goal: Implement a service that monitors the blockchain, identifies new smart contracts, and queues their bytecode for analysis.
+
+1.  Establish RPC Connection:
+    Create a Python service that connects to your EVM RPC endpoint. Use environment variables for the RPC URL.
+
+    ```python
+    # data_acquisition/monitor.py
+    import os
+    from web3 import Web3
+
+    RPC_URL = os.getenv("RPC_URL")
+    w3 = Web3(Web3.HTTPProvider(RPC_URL))
+
+    if not w3.is_connected():
+        raise ConnectionError("Failed to connect to blockchain node.")
+    ```
+
+2.  Monitor for New Blocks and Contract Creations:
+    The core logic involves polling for the latest block number and inspecting transactions within each new block. Contract creation transactions have a `to` address of `None`.
+
+    ```python
+    # data_acquisition/monitor.py
+    import time
+
+    def poll_for_new_contracts(start_block):
+        latest_block = w3.eth.block_number
+        for block_num in range(start_block, latest_block + 1):
+            block = w3.eth.get_block(block_num, full_transactions=True)
+            for tx in block.transactions:
+                if tx['to'] is None:
+                    # This is a contract creation transaction
+                    process_creation_tx(tx)
+            time.sleep(1) # Avoid overwhelming the RPC endpoint
+    ```
+
+3.  Fetch Contract Address and Bytecode:
+    For each creation transaction, get the receipt to find the contract address, then use `eth_getCode` to retrieve the deployed bytecode.
+
+    ```python
+    # data_acquisition/monitor.py
+    def process_creation_tx(tx):
+        receipt = w3.eth.get_transaction_receipt(tx.hash)
+        contract_address = receipt.contractAddress
+        bytecode = w3.eth.get_code(contract_address).hex()
+
+        if bytecode and bytecode != '0x':
+            print(f"Found new contract: {contract_address}")
+            queue_for_analysis(tx, contract_address, bytecode)
+    ```
+
+4.  Publish to Message Queue (RabbitMQ):
+    Package the data into the specified JSON format and publish it to a queue (e.g., `contract_queue`).
+
+    ```python
+    # data_acquisition/queue_publisher.py
+    import pika
+    import json
+
+    def queue_for_analysis(tx, address, bytecode):
+        connection = pika.BlockingConnection(pika.ConnectionParameters('localhost'))
+        channel = connection.channel()
+        channel.queue_declare(queue='contract_queue', durable=True)
+
+        message = {
+            "chain_id": w3.eth.chain_id,
+            "contract_address": address,
+            "bytecode": bytecode,
+            "block_number": tx.blockNumber,
+            "transaction_hash": tx.hash.hex(),
+            "creation_timestamp": int(time.time()),
+            "metadata": {"source": "on-chain-monitor"}
+        }
+
+        channel.basic_publish(
+            exchange='',
+            routing_key='contract_queue',
+            body=json.dumps(message),
+            properties=pika.BasicProperties(delivery_mode=2) # make message persistent
+        )
+        connection.close()
+    ```
+
+### Phase 2: Analysis Engine
+
+Goal: Consume contract data from the queue, run SAST and DAST tools, and format the results.
+
+1.  Create a Queue Consumer:
+    This service will listen to the `contract_queue` and trigger the analysis pipeline for each message.
+
+    ```python
+    # analysis_engine/consumer.py
+    import json
+    import pika
+
+    def start_consumer():
+        # ... RabbitMQ connection setup ...
+        def callback(ch, method, properties, body):
+            contract_data = json.loads(body)
+            print(f"Analyzing contract: {contract_data['contract_address']}")
+            run_analysis_pipeline(contract_data)
+            ch.basic_ack(delivery_tag=method.delivery_tag)
+
+        channel.basic_consume(queue='contract_queue', on_message_callback=callback)
+        channel.start_consuming()
+    ```
+
+2.  Implement SAST with Slither:
+    Slither operates on source code or its own IR. As we start with bytecode, a decompilation step is theoretically needed. However, many tools can provide an IR directly. For this example, we assume a helper function can invoke Slither. The key is to map Slither's output to our standard format.
+
+    Example: Detecting Unchecked External Calls
+
+    ```python
+    # analysis_engine/sast_runner.py
+    from slither import Slither
+
+    def run_sast_analysis(contract_address, bytecode):
+        # In a real scenario, you'd feed bytecode to a decompiler or tool
+        # that generates an IR Slither can use.
+        # For this example, let's assume we have source code.
+        # slither = Slither("path/to/contract.sol")
+
+        # Pseudo-code for processing Slither's results
+        findings = []
+        # for detector_result in slither.run_detectors():
+        #   if detector_result.check == "unchecked-lowlevel":
+        #       finding = {
+        #           "type": "Unchecked External Call",
+        #           "swc_id": "SWC-104", # Map from Slither's ID
+        #           "severity": "Medium",
+        #           # ... populate other fields from the result
+        #       }
+        #       findings.append(finding)
+        return findings
+    ```
+
+3.  Implement DAST with Mythril:
+    Mythril performs symbolic execution directly on bytecode, which is ideal for our use case.
+
+    Example: Detecting Integer Overflow
+
+    ```python
+    # analysis_engine/dast_runner.py
+    from mythril.mythril import MythrilDisassembler, MythrilAnalyzer
+    from mythril.analysis.report import Report
+
+    def run_dast_analysis(contract_address, bytecode):
+        disassembler = MythrilDisassembler(eth_code=bytecode)
+        analyzer = MythrilAnalyzer(disassembler=disassembler, address=contract_address)
+        report: Report = analyzer.fire_lasers() # Executes symbolic analysis
+
+        findings = []
+        for issue in report.issues:
+            if issue.title == "Integer Overflow":
+                finding = {
+                    "vulnerability": {
+                        "type": "Integer Overflow/Underflow",
+                        "swc_id": "SWC-101",
+                        "severity": "High",
+                        "description": issue.description,
+                        "location": {"function": issue.function, "line_number": issue.lineno},
+                        "evidence": {"snippet": issue.code},
+                        "remediation": "Use a SafeMath library or compile with Solidity >=0.8.0."
+                    },
+                    "contract_address": contract_address,
+                    # ... add other metadata
+                }
+                findings.append(finding)
+        return findings
+    ```
+
+4.  Aggregate and Format Results:
+    Combine findings from all analyzers into the standardized `Analysis Finding JSON Structure` defined in the technical specifications.
+
+### Phase 3: Reporting & UI Backend
+
+Goal: Create a service to persist analysis results and expose them via a REST API.
+
+1.  Define Database Schema and Interactions:
+    Use an ORM like SQLAlchemy (Python) to interact with the PostgreSQL database, based on the provided ER diagram.
+
+    Pseudo-code for Storing a Finding
+
+    ```python
+    # reporting_backend/database.py
+    def store_finding(analysis_result):
+        """
+        Persists a single vulnerability finding to the database.
+        Assumes 'analysis_result' is the standard JSON structure.
+        """
+        # db_session = get_db_session()
+        vuln = analysis_result['vulnerability']
+        
+        # 1. Find or create the CONTRACT record
+        # 2. Find the VULNERABILITY_DEFINITION record
+        # 3. Create a new FINDINGS record linking them
+        
+        new_finding = Findings(
+            contract_address=analysis_result['contract_address'],
+            chain_id=analysis_result['chain_id'],
+            vulnerability_id=vuln['swc_id'],
+            location=vuln['location'],
+            evidence=vuln['evidence']
+            # ... and other fields
+        )
+        # db_session.add(new_finding)
+        # db_session.commit()
+    ```
+
+2.  Build the REST API with FastAPI:
+    Implement the endpoints specified in the documentation.
+
+    ```python
+    # reporting_backend/main.py
+    from fastapi import FastAPI, Depends
+    from . import database, auth
+
+    app = FastAPI()
+
+    @app.get("/api/v1/contracts/{chain_id}/{address}/report", dependencies=[Depends(auth.api_key_auth)])
+    def get_contract_report(chain_id: int, address: str):
+        """
+        Provides a complete, detailed report for a single contract.
+        """
+        # 1. Query the database for the contract.
+        # 2. Query the FINDINGS table for all findings related to this contract.
+        # 3. For each finding, join with VULNERABILITY_DEFINITIONS to get descriptions.
+        # 4. Assemble the data into a comprehensive JSON response.
+        report_data = database.generate_full_report(chain_id, address)
+        return report_data
+    ```
+
+    Example API Response for a Contract Report:
+    ```json
+    {
+      "contract_address": "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B",
+      "chain_id": 1,
+      "scan_summary": {
+        "status": "Completed",
+        "total_findings": 1,
+        "severity_counts": {
+          "Critical": 1,
+          "High": 0,
+          "Medium": 0
+        }
+      },
+      "findings": [
+        {
+          "vulnerability": {
+            "type": "Reentrancy",
+            "swc_id": "SWC-107",
+            "severity": "Critical",
+            "description": "A state-changing external call is made...",
+            "location": { "function": "withdraw(uint256)", "line_number": 23 },
+            "evidence": { "snippet": "bool success = msg.sender.call{value: _amount}('');" }
+          },
+          "analysis_metadata": { "engine_version": "1.1.0" }
+        }
+      ]
+    }
+    ```
+
+---
+
+## 4. Integration and Data Flow
+
+The modules are connected via asynchronous messaging and REST APIs, ensuring loose coupling and scalability.
+
+1.  Data Ingestion: The `Data Acquisition Module` acts as a producer, pushing messages containing raw contract data onto the `contract_queue` in RabbitMQ.
+2.  Asynchronous Analysis: The `Analysis Engine` acts as a consumer, pulling messages from the queue. This decouples analysis from discovery, allowing the pipeline to handle bursts of contract creations without dropping data.
+3.  Results Persistence: After analysis, the engine makes a synchronous HTTP `POST` request to an internal endpoint on the `Reporting & UI Backend` to submit the structured findings.
+4.  Data Serving: The `Reporting & UI Backend` serves the persisted and aggregated data to the frontend or external clients via its public REST API endpoints.
+
+---
+
+## 5. Testing Strategy
+
+A multi-layered testing approach is crucial for ensuring the reliability and accuracy of Project Sentinel.
+
+*   Unit Testing:
+    *   Data Acquisition: Test functions for parsing block data, identifying creation transactions, and formatting the queue message.
+    *   Analysis Engine: Write tests for individual detector logic (e.g., provide a code snippet with a known vulnerability and assert that the detector finds it). Mock the output of tools like Slither/Mythril to test the result formatting logic.
+    *   Reporting Backend: Test API endpoint logic, database interactions, and authentication middleware.
+
+*   Integration Testing:
+    *   Acquisition -> Analysis: Run the Data Acquisition service against a testnet (e.g., Sepolia) and verify that the Analysis Engine correctly receives and processes the message from the queue.
+    *   Analysis -> Reporting: Have the Analysis Engine process a test contract and assert that the findings are correctly created in the PostgreSQL database via the reporting API.
+
+*   End-to-End (E2E) Testing:
+    *   Deploy a vulnerable smart contract to a testnet.
+    *   Run the entire Sentinel pipeline, pointing the Data Acquisition module to the block containing the deployment.
+    *   Verify that the vulnerability is correctly identified and appears in the final report available through the `/api/v1/contracts/.../report` endpoint.
+
+---
+
+## 6. Deployment
+
+The system is designed for horizontal scalability and should be deployed using containers.
+
+*   Containerization: Each module (Data Acquisition, Analysis Engine, Reporting Backend, UI) should be built as a separate Docker image.
+*   Orchestration: Use Docker Compose for local development and a container orchestrator like Kubernetes for production.
+*   Scalability:
+    *   The Analysis Engine is the most computationally intensive component. Configure it as a scalable deployment in Kubernetes to run multiple replicas, allowing for parallel processing of contracts from the queue.
+    *   The Data Acquisition and Reporting Backend are typically less intensive but can also be scaled if they become bottlenecks.
+*   Configuration & Security:
+    *   Use environment variables or a configuration management service (e.g., HashiCorp Vault, AWS Secrets Manager) for all sensitive data (RPC URLs, API keys, database credentials).
+    *   Deploy the application within a Virtual Private Cloud (VPC) and use network policies to restrict traffic between services.
+    *   Place the Reporting Backend/UI behind a load balancer and a Web Application Firewall (WAF).
+
+---
+
+## 7. Appendix
+
+This guide provides a high-level implementation path. For complete functional requirements, detailed data structures, and architectural principles, refer to the full project documentation:
+
+*   Software Requirements Specification (SRS)
+*   System Architecture Document
+*   Detailed Technical Specifications

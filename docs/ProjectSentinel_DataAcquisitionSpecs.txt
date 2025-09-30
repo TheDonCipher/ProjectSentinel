@@ -1,0 +1,144 @@
+# Technical Specification: Data Acquisition Module
+
+Project: Sentinel  
+Version: 1.0  
+Date: September 27, 2025  
+Status: Final
+
+---
+
+### 1. Introduction
+
+#### 1.1 Module Purpose
+The Data Acquisition module is the entry point for the entire Project Sentinel analysis pipeline. Its primary function is to systematically discover, retrieve, and queue smart contract bytecode from a target blockchain. It acts as the foundational layer, feeding the downstream analysis engine with a comprehensive and continuous stream of contracts to be audited.
+
+#### 1.2 Architectural Context
+This module corresponds to the Data Acquisition Layer in the Project Sentinel system architecture. It interfaces directly with blockchain nodes and serves as the producer for a message queue, decoupling the act of data collection from data analysis. The module is composed of two primary services: the Contract Creation Monitor and the Bytecode Fetcher.
+
+```mermaid
+graph TD
+    subgraph Blockchain Network
+        A[EVM-Compatible Blockchain Node (RPC)]
+    end
+
+    subgraph Data Acquisition Module
+        B(Contract Creation Monitor) -- Polls for new blocks --> A;
+        A -- Returns block data --> B;
+        B -- Identifies contract creation tx --> C{Transaction Analysis};
+        C -- Extracts contract address --> D(Bytecode Fetcher);
+        D -- Requests bytecode --> A;
+        A -- Returns bytecode --> D;
+        D -- Publishes message --> E[Processing Queue (RabbitMQ/Kafka)];
+    end
+
+    subgraph Downstream (Analysis Engine)
+        E --> F[Decompilation & IR Layer];
+    end
+
+    style B fill:#e6f2ff,stroke:#333
+    style D fill:#e6f2ff,stroke:#333
+```
+
+---
+
+### 2. Blockchain Connectivity
+
+#### 2.1 Interface Protocol
+Connection to blockchain nodes will be established exclusively via the JSON-RPC API. The transport layer will be secure, utilizing HTTPS for standard requests and WSS (Secure WebSockets) for real-time subscriptions where applicable.
+
+#### 2.2 RPC Provider Strategy
+To ensure high availability and performance, and to mitigate the risk of rate-limiting (`NFR-1.1`), the module will not rely on public nodes. It will be configured to use dedicated, high-performance RPC provider services (e.g., Alchemy, Infura) with failover support.
+
+#### 2.3 Required JSON-RPC Endpoints
+The following table details the specific JSON-RPC methods required for the module's operation.
+
+| Method | Purpose | Usage Context |
+| :--- | :--- | :--- |
+| `eth_blockNumber` | Get the number of the most recent block. | Used by the Contract Creation Monitor to poll for new blocks and determine the head of the chain. |
+| `eth_getBlockByNumber` | Retrieve a full block by its number, including all transaction objects. | Used to fetch the contents of new blocks identified via `eth_blockNumber`. The `full_transactions` parameter will be set to `true`. |
+| `eth_getTransactionReceipt` | Retrieve the receipt of a transaction by its hash. | Crucial Step: Used after identifying a contract creation transaction to get the official `contractAddress` from the receipt. |
+| `eth_getCode` | Retrieve the runtime bytecode stored at a given address. | Used by the Bytecode Fetcher to get the actual contract code to be analyzed. |
+
+---
+
+### 3. Data Extraction Process
+
+The extraction of contract data is a sequential process orchestrated between the Monitor and Fetcher services.
+
+1.  Poll for New Blocks: The `Contract Creation Monitor` periodically calls `eth_blockNumber` to get the latest block number. It compares this to the last processed block number stored in a persistent state store (e.g., Redis) to identify the range of new blocks to scan.
+
+2.  Fetch Block Data: For each new block number, the Monitor calls `eth_getBlockByNumber` to retrieve all transaction objects within that block.
+
+3.  Identify Contract Creations: The Monitor iterates through the list of transactions. A contract creation is identified if the transaction object's `to` field is `null` or the zero address (`0x0000...`).
+
+4.  Retrieve Contract Address: For each identified creation transaction, the Monitor uses the transaction hash to call `eth_getTransactionReceipt`. It extracts the new contract's address from the `contractAddress` field in the receipt.
+
+5.  Fetch Runtime Bytecode: The `Bytecode Fetcher` service receives the `contractAddress`. It then calls `eth_getCode`, passing the address and the block tag (e.g., `"latest"`), to retrieve the deployed runtime bytecode as a hex string.
+
+6.  Filter Empty Results: If `eth_getCode` returns `"0x"`, it signifies that no code exists at the address (e.g., it's an Externally Owned Account or a self-destructed contract). This result is logged and discarded.
+
+7.  Queue for Analysis: For valid bytecode, the module constructs a JSON message (see Section 4) containing the bytecode and relevant metadata, and publishes it to the designated message queue (`FR-1.6`).
+
+---
+
+### 4. Data Structures
+
+The output of the Data Acquisition module is a standardized JSON message sent to the analysis pipeline's processing queue. This structure ensures that all necessary context is provided for downstream analysis and reporting.
+
+Message Payload for Processing Queue:
+```json
+{
+  "chain_id": 1,
+  "contract_address": "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B",
+  "bytecode": "0x608060405234801561001057600080fd5b506101...",
+  "block_number": 18250000,
+  "transaction_hash": "0x1234...abcd",
+  "creation_timestamp": 1695843722,
+  "metadata": {
+    "source": "on-chain-monitor",
+    "retrieval_time": "2025-09-27T15:42:02Z"
+  }
+}
+```
+
+| Field | Type | Description | Requirement |
+| :--- | :--- | :--- | :--- |
+| `chain_id` | Integer | The unique identifier for the blockchain (e.g., 1 for Ethereum Mainnet). | `NFR-2.2` |
+| `contract_address` | String | The checksummed address of the deployed smart contract. | `FR-1.4` |
+| `bytecode` | String | The full runtime bytecode, prefixed with `0x`. | `FR-1.5` |
+| `block_number` | Integer | The block number in which the contract was created. | `FR-1.3` |
+| `transaction_hash` | String | The hash of the contract creation transaction. | `FR-1.4` |
+| `creation_timestamp` | Integer | The Unix timestamp of the creation block. | Context |
+| `metadata` | Object | Internal metadata about the acquisition process. | Maintainability |
+
+---
+
+### 5. Error Handling
+
+A robust error handling strategy is critical for the module's reliability (`NFR-4.1`, `NFR-4.3`).
+
+| Error Type | Detection Method | Mitigation and Recovery Strategy |
+| :--- | :--- | :--- |
+| RPC Node Unreachable | Connection errors, DNS resolution failures, TCP timeouts when establishing a connection. | 1. Implement an exponential backoff retry mechanism. <br> 2. Automatically failover to a configured secondary RPC provider. <br> 3. Trigger a system health alert if all providers are unreachable. |
+| RPC Request Timeout | No response received from the node within the configured timeout period (e.g., 15 seconds). | 1. Log the failed request and the specific endpoint. <br> 2. Retry the request up to a maximum number of attempts (e.g., 3). <br> 3. If retries fail, mark the block/transaction for a later reprocessing attempt. |
+| Rate Limiting | HTTP `429 Too Many Requests` status code returned by the RPC provider. | 1. Immediately cease sending requests. <br> 2. Respect the `Retry-After` header if present. <br> 3. If no header, apply an exponential backoff strategy. <br> 4. Implement client-side rate limiting to stay within provider limits. |
+| Invalid Block/Transaction | Errors returned from `eth_getBlockByNumber` or `eth_getTransactionReceipt` (e.g., block not found). | This may indicate a temporary chain re-organization. <br> 1. Pause processing for a short period (e.g., 2-3 block times). <br> 2. Re-query `eth_blockNumber` to re-establish the correct chain head. <br> 3. Log the event as a potential re-org for monitoring purposes. |
+| Message Queue Failure | Failure to publish the final JSON payload to the processing queue. | 1. Implement a persistent, local dead-letter queue (DLQ) on the Fetcher service. <br> 2. If the primary queue is unavailable, write the message to the local DLQ. <br> 3. A separate background process will attempt to forward messages from the DLQ to the main queue once it becomes available. |
+
+---
+
+### 6. Scalability Considerations
+
+The module must be designed to process the entire transaction volume of a major blockchain in near real-time (`NFR-2.1`).
+
+*   Stateless, Containerized Services: Both the `Contract Creation Monitor` and `Bytecode Fetcher` services will be architected as stateless applications, packaged in Docker containers. This allows for horizontal scaling using an orchestrator like Kubernetes. Multiple instances can be deployed to share the processing load.
+
+*   Coordinated State Management: To prevent multiple `Monitor` instances from processing the same block, the `last_processed_block` number will be managed centrally in a high-performance key-value store like Redis. Instances will use atomic operations (e.g., `INCRBY`) to claim block ranges for processing.
+
+*   Batch Processing: To reduce network chattiness and RPC call overhead, the services will leverage batching wherever possible.
+    -   RPC batch requests will be used to fetch multiple transaction receipts or bytecode instances in a single HTTP call.
+    -   Messages will be published to the processing queue in batches to improve throughput.
+
+*   Historical vs. Real-Time Scanning: The architecture supports two modes of operation:
+    1.  Real-Time: A single or small pool of `Monitor` instances tracks the chain head.
+    2.  Historical Backfill: For scanning a large range of past blocks (per `UI-1`), multiple `Monitor` instances can be deployed in parallel. Each instance is assigned a discrete, non-overlapping block range to process, enabling massive parallelization of historical data acquisition.

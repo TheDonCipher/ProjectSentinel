@@ -1,0 +1,318 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: sentinel_postgres
+    environment:
+      POSTGRES_DB: sentinel_db
+      POSTGRES_USER: sentinel_user
+      POSTGRES_PASSWORD: sentinel_pass_dev
+      PGDATA: /data/postgres
+    volumes:
+      - postgres_data:/data/postgres
+      - ./backend/app/db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - sentinel_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sentinel_user -d sentinel_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # RabbitMQ Message Queue
+  rabbitmq:
+    image: rabbitmq:3.12-management-alpine
+    container_name: sentinel_rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: sentinel
+      RABBITMQ_DEFAULT_PASS: sentinel_rabbit_dev
+      RABBITMQ_DEFAULT_VHOST: /
+    ports:
+      - "5672:5672"    # AMQP port
+      - "15672:15672"  # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq/
+      - rabbitmq_log:/var/log/rabbitmq/
+    networks:
+      - sentinel_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: sentinel_redis
+    command: redis-server --appendonly yes --requirepass sentinel_redis_dev
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - sentinel_network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Backend API Service
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: sentinel_backend
+    environment:
+      - DATABASE_URL=postgresql://sentinel_user:sentinel_pass_dev@postgres:5432/sentinel_db
+      - RABBITMQ_URL=amqp://sentinel:sentinel_rabbit_dev@rabbitmq:5672/
+      - REDIS_URL=redis://:sentinel_redis_dev@redis:6379/0
+      - JWT_SECRET_KEY=dev_secret_key_change_in_production
+      - RPC_URL=${RPC_URL:-https://eth-mainnet.g.alchemy.com/v2/your-api-key}
+      - ENVIRONMENT=development
+      - LOG_LEVEL=DEBUG
+    volumes:
+      - ./backend:/app
+      - backend_logs:/app/logs
+    ports:
+      - "8000:8000"
+    networks:
+      - sentinel_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Data Acquisition Service
+  data_acquisition:
+    build:
+      context: ./services/data_acquisition
+      dockerfile: Dockerfile
+    container_name: sentinel_data_acquisition
+    environment:
+      - RABBITMQ_URL=amqp://sentinel:sentinel_rabbit_dev@rabbitmq:5672/
+      - REDIS_URL=redis://:sentinel_redis_dev@redis:6379/0
+      - RPC_URL=${RPC_URL:-https://eth-mainnet.g.alchemy.com/v2/your-api-key}
+      - CHAIN_ID=${CHAIN_ID:-1}
+      - START_BLOCK=${START_BLOCK:-latest}
+      - LOG_LEVEL=INFO
+    volumes:
+      - ./services/data_acquisition:/app
+      - data_acquisition_logs:/app/logs
+    networks:
+      - sentinel_network
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: python main.py
+
+  # Analysis Engine Service
+  analysis_engine:
+    build:
+      context: ./services/analysis_engine
+      dockerfile: Dockerfile
+    container_name: sentinel_analysis_engine
+    environment:
+      - DATABASE_URL=postgresql://sentinel_user:sentinel_pass_dev@postgres:5432/sentinel_db
+      - RABBITMQ_URL=amqp://sentinel:sentinel_rabbit_dev@rabbitmq:5672/
+      - REDIS_URL=redis://:sentinel_redis_dev@redis:6379/0
+      - BACKEND_API_URL=http://backend:8000
+      - ANALYSIS_TIMEOUT=300
+      - MAX_WORKERS=4
+      - LOG_LEVEL=INFO
+    volumes:
+      - ./services/analysis_engine:/app
+      - analysis_logs:/app/logs
+      - /tmp/mythril:/tmp/mythril
+    networks:
+      - sentinel_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      backend:
+        condition: service_started
+    restart: unless-stopped
+    command: python main.py
+    deploy:
+      resources:
+        limits:
+          cpus: '2'
+          memory: 4G
+
+  # Frontend Development Server
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    container_name: sentinel_frontend
+    environment:
+      - VITE_API_URL=http://localhost:8000/api/v1
+      - VITE_WS_URL=ws://localhost:8000/ws
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "5173:5173"
+    networks:
+      - sentinel_network
+    depends_on:
+      - backend
+    restart: unless-stopped
+    command: npm run dev -- --host 0.0.0.0
+
+  # Nginx Reverse Proxy (Optional for production-like setup)
+  nginx:
+    image: nginx:alpine
+    container_name: sentinel_nginx
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./nginx/conf.d:/etc/nginx/conf.d
+    ports:
+      - "80:80"
+      - "443:443"
+    networks:
+      - sentinel_network
+    depends_on:
+      - backend
+      - frontend
+    restart: unless-stopped
+    profiles:
+      - production
+
+  # pgAdmin for Database Management (Optional)
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: sentinel_pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@sentinel.local
+      PGADMIN_DEFAULT_PASSWORD: admin
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    ports:
+      - "5050:80"
+    networks:
+      - sentinel_network
+    depends_on:
+      - postgres
+    restart: unless-stopped
+    profiles:
+      - dev-tools
+
+  # Celery Worker (Alternative to direct RabbitMQ consumption)
+  celery_worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: sentinel_celery_worker
+    environment:
+      - DATABASE_URL=postgresql://sentinel_user:sentinel_pass_dev@postgres:5432/sentinel_db
+      - CELERY_BROKER_URL=amqp://sentinel:sentinel_rabbit_dev@rabbitmq:5672/
+      - CELERY_RESULT_BACKEND=redis://:sentinel_redis_dev@redis:6379/1
+    volumes:
+      - ./backend:/app
+      - celery_logs:/app/logs
+    networks:
+      - sentinel_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: celery -A app.core.celery_app worker --loglevel=info
+    profiles:
+      - celery
+
+  # Celery Beat Scheduler (for periodic tasks)
+  celery_beat:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: sentinel_celery_beat
+    environment:
+      - DATABASE_URL=postgresql://sentinel_user:sentinel_pass_dev@postgres:5432/sentinel_db
+      - CELERY_BROKER_URL=amqp://sentinel:sentinel_rabbit_dev@rabbitmq:5672/
+      - CELERY_RESULT_BACKEND=redis://:sentinel_redis_dev@redis:6379/1
+    volumes:
+      - ./backend:/app
+    networks:
+      - sentinel_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+    command: celery -A app.core.celery_app beat --loglevel=info
+    profiles:
+      - celery
+
+  # Flower - Celery Monitoring Tool
+  flower:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: sentinel_flower
+    environment:
+      - CELERY_BROKER_URL=amqp://sentinel:sentinel_rabbit_dev@rabbitmq:5672/
+      - CELERY_RESULT_BACKEND=redis://:sentinel_redis_dev@redis:6379/1
+      - FLOWER_PORT=5555
+      - FLOWER_BASIC_AUTH=admin:admin
+    ports:
+      - "5555:5555"
+    networks:
+      - sentinel_network
+    depends_on:
+      - rabbitmq
+      - redis
+    restart: unless-stopped
+    command: celery -A app.core.celery_app flower
+    profiles:
+      - celery
+      - dev-tools
+
+networks:
+  sentinel_network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.25.0.0/16
+
+volumes:
+  postgres_data:
+    driver: local
+  rabbitmq_data:
+    driver: local
+  rabbitmq_log:
+    driver: local
+  redis_data:
+    driver: local
+  backend_logs:
+    driver: local
+  data_acquisition_logs:
+    driver: local
+  analysis_logs:
+    driver: local
+  celery_logs:
+    driver: local

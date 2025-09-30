@@ -1,0 +1,178 @@
+# Software Requirements Specification: Project Sentinel
+
+Version: 1.0  
+Date: September 27, 2025  
+Status: Approved
+
+---
+
+### 1. Introduction
+
+This document provides the detailed Software Requirements Specification (SRS) for Project Sentinel, a comprehensive, blockchain-wide smart contract vulnerability scanner.
+
+#### 1.1 Purpose
+The primary purpose of Project Sentinel is to fundamentally enhance blockchain security by providing a comprehensive and scalable solution for systematically identifying vulnerabilities in smart contracts across entire blockchains. The system will deliver actionable security insights to developers, auditors, and security teams, thereby fostering a more secure and resilient Web3 ecosystem and mitigating systemic risk.
+
+#### 1.2 Scope
+The scope of Project Sentinel encompasses the end-to-end process of automated smart contract security auditing at a blockchain-wide scale. This includes:
+-   Data Acquisition: Systematic discovery and retrieval of smart contract bytecode from a target blockchain.
+-   Analysis: In-depth vulnerability analysis of the bytecode using a hybrid engine that combines Static Analysis (SAST), Dynamic Analysis (DAST), and pattern matching.
+-   Reporting: Aggregation, storage, and presentation of findings through an interactive web dashboard and a REST API to support developer workflows and security operations.
+
+The system is designed to analyze deployed runtime bytecode, as source code is often unavailable on-chain.
+
+#### 1.3 Definitions, Acronyms, and Abbreviations
+
+| Term | Definition |
+| :--- | :--- |
+| API | Application Programming Interface |
+| CI/CD | Continuous Integration / Continuous Deployment |
+| DAST | Dynamic Application Security Testing. In this context, refers to analysis of runtime behavior, often via symbolic execution. |
+| EVM | Ethereum Virtual Machine. The runtime environment for smart contracts on Ethereum-compatible blockchains. |
+| IR | Intermediate Representation. A data structure used internally by a compiler or virtual machine to represent source code. |
+| PoC | Proof-of-Concept |
+| RPC | Remote Procedure Call. An interface for interacting with a blockchain node. |
+| SAST | Static Application Security Testing. Analysis of code/bytecode without executing it. |
+| SRS | Software Requirements Specification |
+| SWC | Smart Contract Weakness Classification. A community-led effort to classify security weaknesses in smart contracts. |
+| UI | User Interface |
+
+---
+
+### 2. Overall Description
+
+#### 2.1 Product Perspective
+Project Sentinel is a modular, multi-stage security analysis pipeline designed for scalability and analytical depth. It operates as an independent service that connects to a blockchain node to acquire data. The system is architected to be comprehensive, ensuring no contract on a monitored blockchain is left uninspected. Its outputs are designed for integration into modern developer and security workflows via a dedicated web dashboard and REST API.
+
+![System Architecture Diagram](https://r2.flowith.net/files/png/LCZ10-blockchain_vulnerability_scanner_architecture_index_0@1024x1024.png)
+
+#### 2.2 Product Functions
+The high-level functions of the system are organized into four primary layers:
+1.  Data Acquisition: Monitors a blockchain, identifies new smart contracts, and fetches their bytecode.
+2.  Decompilation & IR Generation: Converts low-level EVM bytecode into higher-level representations suitable for analysis.
+3.  Hybrid Analysis: Employs a combination of SAST, DAST, and pattern matching techniques to detect a wide range of vulnerabilities with high accuracy.
+4.  Reporting & Alerting: Aggregates, de-duplicates, and presents analysis results in an actionable format through a UI and API.
+
+#### 2.3 User Characteristics
+The primary users of Project Sentinel include:
+-   Smart Contract Developers: Use the system to identify and fix vulnerabilities during the development lifecycle (via CI/CD integration).
+-   Security Auditors: Leverage the tool for deep, automated analysis as part of comprehensive security audits.
+-   Security Teams & Researchers: Use the dashboard and API to monitor the security posture of an entire blockchain ecosystem, track trends, and identify emerging threats.
+
+#### 2.4 General Constraints
+- The system must have network access to a full blockchain node via an RPC interface.
+- The analysis must function effectively on raw EVM bytecode, as contract source code is not guaranteed to be available.
+- The system architecture must be designed for high throughput to keep pace with contract creation on major blockchains.
+- The analysis engine will rely on a pre-defined and extensible knowledge base of vulnerability patterns.
+
+---
+
+### 3. System Features & Functional Requirements
+
+This section details the specific functional requirements for each major feature of the system.
+
+#### 3.1 Feature 1: Blockchain Data Acquisition
+Description: This feature is responsible for the systematic discovery and retrieval of all smart contract bytecode from a target blockchain.
+
+Functional Requirements:
+- `FR-1.1`: The system shall connect to a specified blockchain full node via its RPC endpoint.
+- `FR-1.2`: The system shall continuously monitor the blockchain for new blocks.
+- `FR-1.3`: The system shall inspect transactions within new blocks to identify contract creation transactions (e.g., transactions with a `null` or zero `to` address).
+- `FR-1.4`: Upon identifying a contract creation transaction, the system shall extract the newly deployed contract's address.
+- `FR-1.5`: The system shall use the contract address to query the node and fetch its full runtime bytecode.
+- `FR-1.6`: The system shall place the fetched bytecode and its associated address into a processing queue for the analysis engine.
+
+#### 3.2 Feature 2: Hybrid Analysis Engine
+Description: The core analytical component of the system. It transforms bytecode into analyzable formats and uses a multi-faceted approach (SAST, DAST, Pattern Matching) to detect vulnerabilities with high coverage and accuracy.
+
+Functional Requirements:
+- Decompilation & IR Generation
+  - `FR-2.1`: The system shall be capable of converting raw EVM bytecode into a more human-readable, high-level representation.
+  - `FR-2.2`: The system shall generate multiple Intermediate Representations (IRs) from the input bytecode to facilitate different analysis techniques. Supported IRs must include:
+    - `FR-2.2.1`: A Static Single Assignment (SSA)-based IR (e.g., SlithIR) for data flow analysis.
+    - `FR-2.2.2`: A set of semantic Datalog facts for complex pattern matching.
+
+- Static Analysis (SAST)
+  - `FR-2.3`: The system shall perform static analysis on the generated IR for rapid screening of common vulnerabilities and coding anti-patterns.
+  - `FR-2.4`: The SAST module shall detect the "Interaction-before-Effect" pattern indicative of Re-entrancy vulnerabilities.
+  - `FR-2.5`: The SAST module shall identify the use of raw arithmetic operations in contracts using Solidity versions `<0.8.0` that do not utilize a `SafeMath`-like library, indicating a risk of Integer Overflow/Underflow.
+  - `FR-2.6`: The SAST module shall identify all low-level calls (`.call()`, `.send()`, `.delegatecall()`) where the boolean return value is not checked, indicating an Unchecked External Call vulnerability.
+
+- Dynamic Analysis (DAST)
+  - `FR-2.7`: The system shall perform symbolic and/or concolic execution on the contract bytecode to mathematically explore execution paths.
+  - `FR-2.8`: The DAST module shall use a constraint solver to prove or disprove the existence of runtime vulnerabilities by finding inputs that lead to a vulnerable state.
+  - `FR-2.9`: The DAST module must be able to confirm the exploitability of vulnerabilities such as Integer Overflow/Underflow and certain forms of Re-entrancy.
+
+- Pattern Matching
+  - `FR-2.10`: The system shall use a pattern-matching engine (e.g., Datalog) to query for predefined violation and compliance patterns within the code's semantic representation.
+  - `FR-2.11`: The pattern-matching module shall be used for high-confidence confirmation of specific flaw types, such as Unchecked External Calls.
+
+#### 3.3 Feature 3: Vulnerability Knowledge Base
+Description: A codified repository of known smart contract vulnerabilities that informs the analysis engine and serves as an educational resource for users.
+
+Functional Requirements:
+- `FR-3.1`: The system shall maintain a structured database of smart contract vulnerabilities it is capable of detecting.
+- `FR-3.2`: For each vulnerability in the knowledge base, the system shall store a detailed description, the detection strategy employed by the engine, and illustrative code snippets of both vulnerable and secure implementations.
+- `FR-3.3`: The knowledge base must, at a minimum, include comprehensive data for the following vulnerabilities:
+    - Re-entrancy
+    - Integer Overflow / Underflow
+    - Unchecked External Calls
+- `FR-3.4`: The content of the Vulnerability Knowledge Base shall be made accessible to users through the web dashboard.
+
+#### 3.4 Feature 4: Reporting & Alerting
+Description: This feature aggregates, persists, and presents analysis findings in a clear, actionable format for end-users and external systems.
+
+Functional Requirements:
+- `FR-4.1`: The system shall collect and aggregate vulnerability findings from all analysis modules (SAST, DAST, Pattern Matching).
+- `FR-4.2`: The system shall de-duplicate redundant findings reported by different analyzers to present a single, consolidated result.
+- `FR-4.3`: Each unique vulnerability finding shall be enriched and stored with the following metadata:
+    - Severity level (e.g., Critical, High, Medium, Low)
+    - Vulnerability type (e.g., SWC ID)
+    - The affected contract address and specific code/bytecode location
+    - A recommended remediation strategy
+- `FR-4.4`: All aggregated and enriched results shall be persisted in a structured database (e.g., PostgreSQL) to allow for historical analysis and trend tracking.
+
+---
+
+### 4. Interface Requirements
+
+#### 4.1 User Interfaces (UI)
+The system shall provide a web-based dashboard with the following characteristics:
+- `UI-1`: The dashboard shall provide an input field for users to specify a scan target. This can be a single contract address or a range of blockchain blocks (e.g., `eth-mainnet:18000000-18001000`).
+- `UI-2`: The dashboard shall feature a clear "Scan" button or similar control to initiate the analysis process for the specified target.
+- `UI-3`: A dedicated section of the dashboard shall display the results of a completed scan, listing identified vulnerabilities, their severity, and the affected contract.
+- `UI-4`: Users must be able to drill down from a high-level result to view detailed information about a specific vulnerability, including its location and remediation advice.
+- `UI-5`: The dashboard shall provide an interactive, searchable view of the Vulnerability Knowledge Base.
+
+#### 4.2 Application Programming Interface (API)
+The system shall expose a REST API to enable programmatic access and integration with external tools.
+- `API-1`: The API shall provide secure, authenticated endpoints for accessing vulnerability data.
+- `API-2`: The API must provide endpoints that allow clients to retrieve scan results for a given contract or set of contracts.
+- `API-3`: The data returned by the API for a vulnerability must be in a structured format (e.g., JSON) and include the metadata specified in `FR-4.3`.
+- `API-4`: The API must be designed to support integration with CI/CD pipelines and third-party security monitoring systems.
+
+---
+
+### 5. Non-Functional Requirements
+
+#### 5.1 Performance
+- `NFR-1.1`: The system's data acquisition layer must be capable of processing new blocks from a major public blockchain (e.g., Ethereum) without falling significantly behind the chain head.
+- `NFR-1.2`: The hybrid analysis pipeline shall be optimized for throughput. The initial SAST screening must be rapid to quickly flag common issues before engaging more computationally expensive DAST techniques.
+
+#### 5.2 Scalability
+- `NFR-2.1`: The system architecture must be horizontally scalable to handle the full volume of contract creations on a high-traffic blockchain.
+- `NFR-2.2`: The system must be designed to be extensible, allowing for the future addition of support for new blockchains and EVM-compatible chains with minimal architectural changes.
+- `NFR-2.3`: The analysis engine and vulnerability knowledge base must be extensible to allow for the addition of new vulnerability detectors and patterns over time.
+
+#### 5.3 Security
+- `NFR-3.1`: All system components, particularly the publicly exposed web dashboard and REST API, must be secured against common web application vulnerabilities (e.g., OWASP Top 10).
+- `NFR-3.2`: Access to the API and administrative functions of the dashboard must be protected by a robust authentication and authorization mechanism.
+
+#### 5.4 Reliability
+- `NFR-4.1`: The contract discovery service must be highly reliable, ensuring that no new contract creation events are missed.
+- `NFR-4.2`: The vulnerability aggregation and de-duplication logic must be robust to minimize false positives and provide users with high-confidence results.
+- `NFR-4.3`: The system shall be designed with fault tolerance in mind, such that the failure of a single analysis job does not halt the entire processing pipeline.
+
+#### 5.5 Maintainability
+- `NFR-5.1`: The system's modular, layered architecture shall be leveraged to ensure that individual components (e.g., data acquisition, specific analyzers, reporting) can be updated, tested, and deployed independently.
+- `NFR-5.2`: All code and configuration, including the vulnerability patterns used by the analysis engine (e.g., Datalog rules), shall be managed in a version control system to ensure traceability and ease of maintenance.

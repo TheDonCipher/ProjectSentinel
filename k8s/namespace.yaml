@@ -1,0 +1,45 @@
+# Kubernetes namespace for Project Sentinel
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sentinel
+  labels:
+    name: sentinel
+    app: project-sentinel
+---
+# Service account for Sentinel services
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sentinel-service-account
+  namespace: sentinel
+automountServiceAccountToken: true
+---
+# Role for Sentinel services
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: sentinel
+  name: sentinel-role
+rules:
+- apiGroups: [""]
+  resources: ["pods", "services", "endpoints"]
+  verbs: ["get", "list", "watch"]
+- apiGroups: ["apps"]
+  resources: ["deployments", "replicasets"]
+  verbs: ["get", "list", "watch"]
+---
+# Role binding
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sentinel-role-binding
+  namespace: sentinel
+subjects:
+- kind: ServiceAccount
+  name: sentinel-service-account
+  namespace: sentinel
+roleRef:
+  kind: Role
+  name: sentinel-role
+  apiGroup: rbac.authorization.k8s.io

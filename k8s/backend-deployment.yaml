@@ -1,0 +1,130 @@
+# Backend API Deployment for Kubernetes
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-backend
+  namespace: sentinel
+  labels:
+    app: sentinel-backend
+    component: api
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: sentinel-backend
+  template:
+    metadata:
+      labels:
+        app: sentinel-backend
+        component: api
+    spec:
+      serviceAccountName: sentinel-service-account
+      containers:
+      - name: backend
+        image: sentinel/backend:latest
+        ports:
+        - containerPort: 8000
+          name: http
+        env:
+        - name: ENVIRONMENT
+          value: "production"
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: database-url
+        - name: REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: redis-url
+        - name: RABBITMQ_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: rabbitmq-url
+        - name: SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: secret-key
+        - name: RPC_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: rpc-url
+        resources:
+          requests:
+            memory: "1Gi"
+            cpu: "500m"
+          limits:
+            memory: "2Gi"
+            cpu: "2000m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8000
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /health/detailed
+            port: 8000
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        volumeMounts:
+        - name: backend-logs
+          mountPath: /app/logs
+      volumes:
+      - name: backend-logs
+        emptyDir: {}
+      imagePullSecrets:
+      - name: sentinel-registry-secret
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentinel-backend-service
+  namespace: sentinel
+  labels:
+    app: sentinel-backend
+spec:
+  selector:
+    app: sentinel-backend
+  ports:
+  - name: http
+    port: 8000
+    targetPort: 8000
+    protocol: TCP
+  type: ClusterIP
+---
+# Horizontal Pod Autoscaler
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: sentinel-backend-hpa
+  namespace: sentinel
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: sentinel-backend
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80

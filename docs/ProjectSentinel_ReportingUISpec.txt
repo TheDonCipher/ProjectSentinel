@@ -1,0 +1,292 @@
+# Technical Specification: Reporting & UI Backend
+
+Project: Sentinel
+Version: 1.0
+Date: September 27, 2025
+Status: Final
+
+---
+
+### 1. Module Overview
+
+#### 1.1 Purpose
+The Reporting & UI Backend module serves as the central data hub and service layer for Project Sentinel. It is responsible for persisting analysis results, managing educational content, and exposing all system data to the user-facing web dashboard and external tools via a secure, well-defined RESTful API.
+
+#### 1.2 Architectural Role
+This module sits between the Analysis Engine and the User Interface. It consumes structured vulnerability findings from the analysis pipeline, stores them in a relational database, and provides endpoints for querying this data in various formats. It is the sole component responsible for data persistence, aggregation, and presentation logic, ensuring a clear separation of concerns within the overall system architecture.
+
+### 2. Database Schema
+
+The database is designed using PostgreSQL to handle structured relational data, large volumes of findings, and efficient querying for reporting and historical analysis.
+
+#### 2.1 Logical Schema Diagram
+
+```mermaid
+erDiagram
+    USERS ||--o{ SCANS : "initiates"
+    SCANS }o--o{ FINDINGS : "contains"
+    CONTRACTS ||--o{ FINDINGS : "has"
+    CHAINS ||--o{ CONTRACTS : "hosts"
+    VULNERABILITY_DEFINITIONS ||--o{ FINDINGS : "is instance of"
+
+    USERS {
+        int id PK
+        varchar email UK
+        varchar api_key UK
+        timestamp created_at
+    }
+
+    SCANS {
+        uuid id PK
+        int user_id FK
+        varchar status
+        varchar target_type
+        varchar target_identifier
+        timestamp created_at
+        timestamp completed_at
+    }
+
+    CONTRACTS {
+        varchar address PK
+        int chain_id PK, FK
+        text bytecode
+        bigint first_seen_block
+        timestamp created_at
+    }
+
+    CHAINS {
+        int id PK
+        varchar name UK
+        varchar rpc_url
+    }
+
+    VULNERABILITY_DEFINITIONS {
+        varchar id PK
+        varchar swc_id
+        varchar name
+        varchar severity_default
+        text description_md
+        text exploitation_md
+        text remediation_md
+    }
+
+    FINDINGS {
+        uuid id PK
+        uuid scan_id FK
+        varchar contract_address FK
+        int chain_id FK
+        varchar vulnerability_id FK
+        varchar severity_override
+        jsonb location
+        jsonb evidence
+        varchar status
+        timestamp detected_at
+    }
+```
+
+#### 2.2 Table Definitions
+
+| Table Name | Description |
+| :--- | :--- |
+| `users` | Stores information about authenticated users and their API keys. |
+| `scans` | Tracks each analysis job initiated by a user, its target, and its status (`pending`, `running`, `completed`, `failed`). |
+| `chains` | A reference table for supported blockchain networks (e.g., Ethereum Mainnet). |
+| `contracts` | Stores unique smart contracts identified by their address and chain. |
+| `vulnerability_definitions` | Acts as the CMS for educational content. Contains detailed, static information about each vulnerability type the system can detect. |
+| `findings` | The core results table. Each row represents a specific vulnerability instance found in a specific contract during a specific scan. |
+
+#### 2.3 Data Types and Indexing Strategy
+
+| Table | Column | Data Type | Notes & Indexing Strategy |
+| :--- | :--- | :--- | :--- |
+| `users` | `id` | `SERIAL PRIMARY KEY` | |
+| | `email` | `VARCHAR(255) UNIQUE NOT NULL` | Indexed for fast login lookups. |
+| | `api_key` | `VARCHAR(64) UNIQUE NOT NULL` | Indexed for API authentication. |
+| `scans` | `id` | `UUID PRIMARY KEY` | |
+| | `user_id` | `INTEGER REFERENCES users(id)` | Indexed for querying scans by user. |
+| | `status` | `VARCHAR(20)` | Indexed for finding active or completed scans. |
+| `findings` | `id` | `UUID PRIMARY KEY` | |
+| | `scan_id` | `UUID REFERENCES scans(id)` | Primary Index: Most queries will be scoped to a scan. |
+| | `contract_address`, `chain_id` | `VARCHAR(42)`, `INTEGER` | Composite Index: For querying all findings for a specific contract across all scans. |
+| | `vulnerability_id` | `VARCHAR(50) REFERENCES vulnerability_definitions(id)` | Indexed for finding all instances of a particular vulnerability. |
+| | `severity_override` | `VARCHAR(20)` | |
+| | `location` | `JSONB` | Stores function, line number, etc. `{"function": "withdraw()", "line": 23}`. |
+| | `evidence` | `JSONB` | Stores code snippets or call traces. |
+
+### 3. Content Management System (CMS)
+
+The system for managing educational content (`FR-3.1`, `FR-3.2`, `FR-3.4`) is implemented directly via the `vulnerability_definitions` table.
+
+-   Content Source: This table is curated and maintained by the security research team. It is the single source of truth for vulnerability descriptions, exploitation tactics, and remediation advice.
+-   Format: The `description_md`, `exploitation_md`, and `remediation_md` columns store content in Markdown. This provides flexibility for formatting (headings, lists, code snippets) while being easy to render in the UI.
+-   Linking: When the analysis engine reports a finding (e.g., "Reentrancy"), it uses a standard identifier (e.g., `reentrancy_checks_effects`). The `findings` table stores this as `vulnerability_id`, creating a direct link to the rich educational content in the `vulnerability_definitions` table.
+-   Delivery: The API endpoint `GET /api/v1/vulnerabilities/{id}` serves this Markdown content, which the frontend can then fetch and display when a user interacts with a finding, as shown in the UI mockup's right-hand panel.
+
+### 4. API Specification
+
+The REST API provides secure, programmatic access to all scan data and educational content (`API-1` to `API-4`).
+
+Base URL: `/api/v1`  
+Authentication: All endpoints require an `Authorization` header with a bearer token: `Authorization: Bearer <user_api_key>`.
+
+---
+
+#### 4.1 Scans
+
+Endpoint: `POST /scans`
+-   Description: Initiates a new scan for a given target (`UI-1`, `UI-2`).
+-   Request Body:
+    ```json
+    {
+      "target_type": "contract_address", // or "block_range"
+      "chain_id": 1,
+      "target_identifier": "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B" // or "18000000-18001000"
+    }
+    ```
+-   Success Response (202 Accepted):
+    ```json
+    {
+      "scan_id": "a1b2c3d4-e5f6-7890-1234-567890abcdef",
+      "status": "pending",
+      "message": "Scan job has been queued."
+    }
+    ```
+
+Endpoint: `GET /scans/{scan_id}`
+-   Description: Retrieves the overall status and a summary of results for a specific scan. Powers the dashboard summary view (`UI-3`).
+-   Success Response (200 OK):
+    ```json
+    {
+      "scan_id": "a1b2c3d4-e5f6-7890-1234-567890abcdef",
+      "status": "completed",
+      "target": "contract_address: 1:0xAb58...",
+      "created_at": "2025-09-27T18:30:00Z",
+      "completed_at": "2025-09-27T18:35:10Z",
+      "summary": {
+        "total_findings": 21,
+        "by_severity": {
+          "critical": 2,
+          "high": 4,
+          "medium": 8,
+          "low": 7
+        }
+      }
+    }
+    ```
+
+---
+
+#### 4.2 Findings
+
+Endpoint: `GET /scans/{scan_id}/findings`
+-   Description: Retrieves a paginated list of all findings for a given scan. Powers the "Scan Results" list in the UI mockup.
+-   Query Parameters:
+    -   `page` (integer, default: 1)
+    -   `limit` (integer, default: 20)
+    -   `severity` (string, e.g., "critical,high")
+    -   `sort_by` (string, e.g., "severity")
+-   Success Response (200 OK):
+    ```json
+    {
+      "pagination": { "page": 1, "limit": 20, "total_items": 21 },
+      "findings": [
+        {
+          "finding_id": "f1a2b3c4-...",
+          "contract_address": "0x1234...ab56",
+          "vulnerability": "Reentrancy",
+          "severity": "Critical",
+          "location": { "function": "withdraw" }
+        },
+        {
+          "finding_id": "f2b3c4d5-...",
+          "contract_address": "0x7234...ab36",
+          "vulnerability": "Unchecked Call Return Value",
+          "severity": "High",
+          "location": { "function": "execute" }
+        }
+      ]
+    }
+    ```
+
+---
+
+#### 4.3 Contracts
+
+Endpoint: `GET /contracts/{chain_id}/{address}/report`
+-   Description: Provides a complete, detailed report for a single contract, consolidating all historical findings. Supports the drill-down requirement (`UI-4`).
+-   Success Response (200 OK):
+    ```json
+    {
+      "contract_address": "0x5678...ef34",
+      "chain_id": 1,
+      "first_seen_block": 17500000,
+      "findings": [
+        {
+          "finding_id": "f3c4d5e6-...",
+          "vulnerability_id": "delegatecall_untrusted",
+          "vulnerability_name": "Delegatecall to Untrusted Contract",
+          "severity": "Medium",
+          "description": "The contract uses delegatecall to an untrusted address...",
+          "location": { "function": "forward", "line_number": 88 },
+          "evidence": { "snippet": "success, _ = target.delegatecall(msg.data);" },
+          "detected_at": "2025-09-27T18:34:00Z"
+        }
+      ]
+    }
+    ```
+
+---
+
+#### 4.4 Vulnerability Knowledge Base
+
+Endpoint: `GET /vulnerabilities/{vulnerability_id}`
+-   Description: Retrieves the detailed educational content for a specific vulnerability type. This directly populates the right-hand panel in the UI (`UI-5`).
+-   Success Response (200 OK):
+    ```json
+    {
+      "id": "reentrancy_checks_effects",
+      "swc_id": "SWC-107",
+      "name": "Reentrancy",
+      "default_severity": "Critical",
+      "content": {
+        "description_md": "A reentrancy attack occurs when an external contract call is allowed to make a recursive call back to the original contract before the previous execution has completed...",
+        "exploitation_md": "An attacker can create a malicious contract with a fallback function that re-enters the victim contract, potentially draining funds or causing inconsistent state changes.",
+        "remediation_md": "Use the Checks-Effects-Interactions pattern. Ensure all external calls are the last operation in a function after all state changes have been written."
+      }
+    }
+    ```
+
+### 5. Security & Error Handling
+
+#### 5.1 Security Considerations
+-   Authentication (`NFR-3.2`): API access is secured via non-guessable bearer tokens (`api_key`) associated with each user. The key must be passed in the `Authorization` header for all requests.
+-   Transport Security: All API traffic must be served over HTTPS (TLS) to prevent eavesdropping and man-in-the-middle attacks.
+-   Input Validation (`NFR-3.1`): All user-supplied input (request bodies, query parameters) is rigorously validated to prevent injection attacks (SQLi, etc.) and ensure data integrity.
+-   Data Storage: Sensitive information, such as user credentials, will be stored hashed and salted. Scan results are considered sensitive intellectual property and will be protected by database-level access controls.
+
+#### 5.2 API Error Handling
+The API will use standard HTTP status codes and a consistent JSON error response format to ensure a predictable developer experience.
+
+Standard Error Response Payload:
+```json
+{
+  "error": {
+    "status_code": 404,
+    "message": "The requested resource was not found.",
+    "details": "Scan with ID '...-invalid-...' does not exist."
+  }
+}
+```
+
+Common HTTP Status Codes:
+
+| Code | Status | Meaning |
+| :--- | :--- | :--- |
+| `200 OK` | Success | The request was successful. Used for `GET`. |
+| `201 Created` | Success | The resource was successfully created. Used for `POST`. |
+| `202 Accepted`| Success | The request was accepted for processing but is not yet complete (e.g., queuing a scan). |
+| `400 Bad Request`| Client Error | The request was malformed (e.g., missing required fields, invalid JSON). |
+| `401 Unauthorized` | Client Error | The request lacks valid authentication credentials (e.g., missing or invalid API key). |
+| `403 Forbidden`| Client Error | The authenticated user does not have permission to access the requested resource. |
+| `404 Not Found` | Client Error | The requested resource (e.g., a specific scan or contract) does not exist. |
+| `500 Internal Server Error` | Server Error | An unexpected error occurred on the server. The error is logged for investigation. |

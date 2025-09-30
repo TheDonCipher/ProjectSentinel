@@ -1,0 +1,122 @@
+# Analysis Engine Deployment for Kubernetes
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sentinel-analysis-engine
+  namespace: sentinel
+  labels:
+    app: sentinel-analysis-engine
+    component: analysis
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: sentinel-analysis-engine
+  template:
+    metadata:
+      labels:
+        app: sentinel-analysis-engine
+        component: analysis
+    spec:
+      serviceAccountName: sentinel-service-account
+      containers:
+      - name: analysis-engine
+        image: sentinel/analysis-engine:latest
+        ports:
+        - containerPort: 8002
+          name: metrics
+        env:
+        - name: ENVIRONMENT
+          value: "production"
+        - name: DATABASE_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: database-url
+        - name: RABBITMQ_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: rabbitmq-url
+        - name: REDIS_URL
+          valueFrom:
+            secretKeyRef:
+              name: sentinel-secrets
+              key: redis-url
+        - name: BACKEND_API_URL
+          value: "http://sentinel-backend-service:8000"
+        - name: ANALYSIS_TIMEOUT
+          value: "600"
+        - name: MAX_WORKERS
+          value: "2"
+        - name: LOG_LEVEL
+          value: "INFO"
+        resources:
+          requests:
+            memory: "4Gi"
+            cpu: "2000m"
+          limits:
+            memory: "8Gi"
+            cpu: "4000m"
+        volumeMounts:
+        - name: analysis-logs
+          mountPath: /app/logs
+        - name: analysis-cache
+          mountPath: /tmp/analysis_cache
+        livenessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - "import redis; r = redis.from_url('$REDIS_URL'); r.ping()"
+          initialDelaySeconds: 60
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          exec:
+            command:
+            - python
+            - -c
+            - "import pika; pika.BlockingConnection(pika.URLParameters('$RABBITMQ_URL')).close()"
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+      volumes:
+      - name: analysis-logs
+        emptyDir: {}
+      - name: analysis-cache
+        emptyDir:
+          sizeLimit: 10Gi
+      imagePullSecrets:
+      - name: sentinel-registry-secret
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sentinel-analysis-engine-service
+  namespace: sentinel
+  labels:
+    app: sentinel-analysis-engine
+spec:
+  selector:
+    app: sentinel-analysis-engine
+  ports:
+  - name: metrics
+    port: 8002
+    targetPort: 8002
+    protocol: TCP
+  type: ClusterIP
+---
+# Pod Disruption Budget
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: sentinel-analysis-engine-pdb
+  namespace: sentinel
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: sentinel-analysis-engine

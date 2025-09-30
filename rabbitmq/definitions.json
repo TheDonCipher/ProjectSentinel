@@ -1,0 +1,81 @@
+{
+  "rabbit_version": "3.12.0",
+  "rabbitmq_version": "3.12.0",
+  "product_name": "RabbitMQ",
+  "product_version": "3.12.0",
+  "users": [
+    {
+      "name": "sentinel_user",
+      "password_hash": "YX+9NCLhUEJ9kzUpK1Ls2EQmhkj4nnRm9FqH3Z4v7YmE+VHI",
+      "hashing_algorithm": "rabbit_password_hashing_sha256",
+      "tags": "administrator"
+    }
+  ],
+  "vhosts": [
+    {
+      "name": "sentinel_vhost"
+    }
+  ],
+  "permissions": [
+    {
+      "user": "sentinel_user",
+      "vhost": "sentinel_vhost",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    }
+  ],
+  "topic_permissions": [],
+  "parameters": [],
+  "global_parameters": [
+    {
+      "name": "cluster_name",
+      "value": "sentinel-cluster"
+    }
+  ],
+  "policies": [],
+  "queues": [
+    {
+      "name": "contract_analysis",
+      "vhost": "sentinel_vhost",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "priority_analysis", 
+      "vhost": "sentinel_vhost",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-max-priority": 10
+      }
+    },
+    {
+      "name": "vulnerability_findings",
+      "vhost": "sentinel_vhost", 
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "failed_analysis",
+      "vhost": "sentinel_vhost",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "sentinel_exchange",
+      "vhost": "sentinel_vhost",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "bindings": []
+}

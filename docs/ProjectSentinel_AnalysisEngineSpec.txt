@@ -1,0 +1,142 @@
+# Technical Specification: Analysis Engine
+
+Project: Sentinel
+Version: 1.0
+Date: September 27, 2025
+Status: Final
+
+---
+
+### 1. Introduction
+
+#### 1.1 Module Purpose
+The Analysis Engine is the core analytical component of the Project Sentinel scanner. Its primary responsibility is to execute a suite of security analysis techniques against smart contract bytecode to identify potential vulnerabilities, design flaws, and deviations from best practices.
+
+#### 1.2 Architectural Context
+Positioned centrally within the Sentinel architecture, the Analysis Engine consumes contract data prepared by the Decompilation & Intermediate Representation (IR) Layer. It performs its analysis and then pushes structured, actionable findings to the Reporting & Alerting Layer for aggregation, storage, and presentation.
+
+---
+
+### 2. Architectural Overview
+
+#### 2.1 Hybrid Analysis Approach
+The engine employs a hybrid analysis model, combining multiple techniques to achieve both broad coverage and deep, accurate vulnerability detection. This mitigates the inherent weaknesses of any single method.
+
+*   Static Analysis (SAST): A rapid initial screening based on a Slither-like tool. It analyzes the contract's Intermediate Representation (e.g., SlithIR) to quickly find a wide range of common bugs and code quality issues by matching known insecure patterns.
+*   Dynamic Analysis (DAST) via Symbolic Execution: A deeper, more computationally intensive analysis using a Mythril-like engine. It mathematically explores possible execution paths to prove the existence of complex runtime vulnerabilities like arithmetic overflows or intricate re-entrancy conditions.
+*   Pattern Matching: A high-confidence confirmation technique using a Securify-like approach. It translates code into semantic facts and uses a query language (like Datalog) to match predefined violation patterns, offering high precision for specific vulnerability classes.
+
+#### 2.2 Internal Processing Pipeline
+Each contract received from the upstream queue undergoes a multi-stage analysis pipeline designed to optimize for both speed and depth.
+
+```mermaid
+graph TD
+    A[Contract Message from Queue] --> B{IR Generation};
+    B -->|SlithIR, Datalog Facts| C[Stage 1: SAST Engine (Rapid Scan)];
+    C -->|Initial Findings & Triage| D{Triage & Prioritization};
+    D -->|Low-Risk Contracts| E[Push to Aggregator];
+    D -->|High-Risk/Complex Contracts| F[Stage 2: DAST Engine (Symbolic Execution)];
+    F -->|Deep Analysis Findings| G[Stage 3: Pattern Matching (Confirmation)];
+    C -->|Findings| H(Vulnerability Aggregator);
+    F -->|Findings| H;
+    G -->|Findings| H;
+    H -->|Consolidated Results| I[Reporting & Alerting Layer];
+
+    style C fill:#f9f,stroke:#333
+    style F fill:#ccf,stroke:#333
+    style G fill:#cff,stroke:#333
+```
+1.  IR Generation: The engine receives bytecode and ensures it is converted into the necessary IR formats (SlithIR, semantic facts) required by the analysis tools. This step is a prerequisite.
+2.  Stage 1: SAST (Rapid Scan): Every contract is first passed through the fast static analyzer. This identifies the "low-hanging fruit" and flags contracts that warrant deeper inspection.
+3.  Triage: Based on SAST results or other metadata (e.g., contract value, complexity), a decision is made. Simple, low-risk contracts might conclude analysis here.
+4.  Stage 2: DAST (Symbolic Execution): Contracts flagged as high-risk are sent to the symbolic execution engine for deep path analysis. This stage is resource-intensive and subject to a timeout.
+5.  Stage 3: Pattern Matching (Confirmation): For certain vulnerabilities, findings from SAST or DAST can be cross-validated by the pattern-matching engine to increase confidence and reduce false positives.
+6.  Aggregation: All findings are collected, de-duplicated, and formatted into a standard JSON structure before being sent downstream.
+
+---
+
+### 3. Vulnerability Detection Logic
+
+The engine will be equipped with detectors for the OWASP Smart Contract Top 10 vulnerabilities.
+
+| Vulnerability | Analysis Type | Detection Strategy |
+| :--- | :--- | :--- |
+| 1. Reentrancy | SAST, DAST | SAST: Detect the "Checks-Effects-Interactions" pattern violation. Flag any function where a state variable is modified *after* an external call (`.call()`, `.send()`, `.transfer()`) within the same function scope.<br>DAST: During symbolic execution, model the external call. Test if the execution path allows a re-entry into the same function (or a related one) that results in a double-spend or inconsistent state. |
+| 2. Access Control | SAST | SAST: Identify any `public` or `external` function that modifies critical state variables (e.g., `owner`, `balance` mappings, configuration settings) but lacks access control modifiers (e.g., `onlyOwner`, `onlyRole`) or `require(msg.sender == ...)` checks. |
+| 3. Integer Overflow / Underflow | SAST, DAST | SAST: For contracts with `pragma solidity <0.8.0`, flag any arithmetic operation (`+`, `-`, `*`, `/`) on state variables that is not wrapped in a `SafeMath` library call or an equivalent `require` check.<br>DAST: Treat user-supplied numeric inputs as symbolic variables. Create and solve constraints to determine if any input can cause an arithmetic operation to wrap around (e.g., solve for `x` in `balance - x < 0`). |
+| 4. Unchecked External Call | SAST, Pattern Matching | SAST: Identify all low-level calls (`.call()`, `.delegatecall()`, `.staticcall()`, `.send()`) where the boolean return value is not captured or not used as a condition in a `require`, `if`, or `revert` statement.<br>Pattern Matching: Query the Datalog representation for `call` operations whose return value is not used as a condition for a subsequent `JUMPI`. |
+| 5. Denial of Service (DoS) | SAST | SAST: Detect patterns that could lead to DoS, including:<br>- Unbounded Loops: Flag `for` or `while` loops whose iterations depend on a storage array that can be arbitrarily enlarged by external users.<br>- Revert on Failed Send: Flag patterns where a contract iterates through an array of addresses to send funds. If one address is a contract designed to reject payments, the entire transaction will revert, locking the withdrawal functionality. |
+| 6. Bad Randomness | SAST | SAST: Flag any usage of insecure sources of randomness for critical logic (e.g., determining a winner in a game). Specifically, search for the use of `block.timestamp`, `blockhash`, and `block.number` as sources of entropy. |
+| 7. Front-Running (TOD) | SAST | SAST: Detect patterns susceptible to front-running, such as functions that handle token approvals or swaps where a critical parameter (e.g., `max_price`) is set by the user. The detector will flag logic where an attacker could observe a transaction in the mempool and profitably execute a transaction before it by manipulating market conditions. |
+| 8. Time Manipulation | SAST | SAST: Similar to "Bad Randomness," this detector flags critical logic (e.g., unlocking funds) that relies solely on `block.timestamp`. Miners can manipulate this value within a small window. The analysis will suggest using `block.number` for time-based calculations instead. |
+| 9. Uninitialized Storage Pointers | SAST | SAST: Detect any function where a local variable is declared as `storage` but is not initialized. This causes the variable to point to storage slot 0 by default, allowing functions to inadvertently overwrite critical state like the contract `owner`. |
+| 10. Short Address Attack | SAST | This vulnerability is largely mitigated by modern clients. The detector will run as a low-severity check, flagging contracts that use `assembly` blocks with `calldataload` without validating `msg.data.length`, which could be a concern in niche integrations. |
+
+---
+
+### 4. Data Structures
+
+Analysis results will be represented as a standardized JSON object for each detected vulnerability. This ensures consistency for the downstream reporting layer.
+
+Analysis Finding JSON Structure:
+```json
+{
+  "contract_address": "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B",
+  "chain_id": 1,
+  "vulnerability": {
+    "type": "Reentrancy",
+    "swc_id": "SWC-107",
+    "severity": "Critical",
+    "description": "A state-changing external call is made to a user-supplied address before the sender's balance is updated. This allows the callee to re-enter the function and withdraw funds multiple times.",
+    "location": {
+      "function": "withdraw(uint256)",
+      "line_number": 23,
+      "source_map": "23:50:1"
+    },
+    "evidence": {
+      "snippet": "bool success = msg.sender.call{value: _amount}('');",
+      "call_trace": [
+        "VulnerableVault.withdraw()",
+        "--> external_call",
+        "--> VulnerableVault.withdraw()"
+      ]
+    },
+    "remediation": {
+      "recommendation": "Apply the 'Checks-Effects-Interactions' pattern. Update the user's balance *before* making the external call.",
+      "resource_url": "https://consensys.github.io/smart-contract-best-practices/attacks/reentrancy/"
+    }
+  },
+  "analysis_metadata": {
+    "engine_version": "1.1.0",
+    "detector_id": "SLITHER-REENTRANCY-1",
+    "analysis_timestamp": "2025-09-27T16:15:30Z"
+  }
+}
+```
+
+---
+
+### 5. Performance and Scalability
+
+The Analysis Engine must handle a high volume of contracts from the Data Acquisition queue (`NFR-2.1`).
+
+*   Parallel Processing: The engine will be designed as a stateless, containerized worker service. Multiple instances will be deployed on a Kubernetes cluster. Each worker will pull a contract analysis job from the message queue (e.g., RabbitMQ), process it independently, and push the results, enabling horizontal scaling.
+
+*   Tiered Analysis Queues: To manage the computational cost of DAST, a tiered queuing system will be implemented:
+    1.  SAST Queue (High-Throughput): All incoming contracts are first placed here for rapid SAST scanning.
+    2.  DAST Queue (Low-Throughput, High-Power): Contracts flagged by SAST or meeting other high-risk criteria are pushed to this queue. This queue is serviced by a separate pool of more powerful workers specifically provisioned for intensive symbolic execution tasks.
+
+*   Configurable Depth and Timeouts: The analysis depth and execution time will be strictly controlled. A global timeout (e.g., 5 minutes per contract) will be enforced for the entire analysis pipeline. If DAST times out, any partial findings will be reported, and the analysis will be marked as "Timed Out."
+
+---
+
+### 6. Error Handling
+
+Robust error handling is essential for maintaining pipeline integrity (`NFR-4.1`, `NFR-4.3`).
+
+| Error Scenario | Detection | Handling Procedure |
+| :--- | :--- | :--- |
+| Decompilation / IR Failure | The upstream IR generation process fails to produce a usable representation from the bytecode. | 1. Log the error with the contract address and bytecode. <br> 2. Publish a specific "Analysis Failed: IR Generation" result to the Reporting Layer. <br> 3. Do not attempt further analysis on this contract. |
+| Analysis Timeout | A worker exceeds the maximum configured analysis time for a single contract (especially during DAST). | 1. Terminate the analysis process for that contract. <br> 2. Collect and report any findings discovered before the timeout. <br> 3. Add a `timeout: true` flag to the analysis metadata in the final report. |
+| Engine Worker Crash | A specific contract causes an unhandled exception that crashes the worker process/container. | 1. The container orchestrator (Kubernetes) will automatically restart the failed worker. <br> 2. The message queue broker will detect the lost acknowledgement and re-queue the message. <br> 3. After a configurable number of retries (e.g., 3), the message will be automatically moved to a Dead-Letter Queue (DLQ) for manual inspection by developers to prevent a crash loop. |
+| Invalid Bytecode | The bytecode received is invalid or represents a non-contract address (e.g., `0x`). | 1. The engine will perform a sanity check on the input. <br> 2. If invalid, the job is acknowledged and discarded. A log entry is created for monitoring purposes. |

@@ -1,0 +1,399 @@
+# Project Sentinel: Final Project Package
+
+Version: 1.0
+Date: September 27, 2025
+Status: Final
+
+*
+
+### Table of Contents
+
+1. [Project Overview & Goals](#1-project-overview--goals)
+2. [Software Requirements Specification (SRS)](#2-software-requirements-specification-srs)
+3. [System Architecture](#3-system-architecture)
+4. [Detailed Technical Specifications](#4-detailed-technical-specifications)
+
+   1. [Data Acquisition Module](#41-data-acquisition-module)
+   2. [Analysis Engine](#42-analysis-engine)
+   3. [Reporting & UI Backend](#43-reporting--ui-backend)
+5. [User Interface Mockup & Design Philosophy](#5-user-interface-mockup--design-philosophy)
+6. [High-Level Implementation Roadmap](#6-high-level-implementation-roadmap)
+
+*
+
+## 1. Project Overview & Goals
+
+### 1.1 Purpose & Mission
+
+Project Sentinel aims to fundamentally enhance blockchain security by providing a comprehensive, scalable solution for systematically identifying vulnerabilities in smart contracts across entire blockchains. The system is designed to deliver actionable security insights to developers, auditors, and security teams, fostering a more secure Web3 ecosystem and mitigating systemic risk.
+
+### 1.2 Scope & Vision
+
+The scope of Project Sentinel encompasses the end-to-end process of automated smart contract security auditing at a blockchain-wide scale. The vision is to create a modular, multi-stage security analysis pipeline that is both scalable and analytically deep. The system will:
+
+* Acquire Data: Systematically discover and retrieve smart contract bytecode from target blockchains in near real-time.
+* Analyze Bytecode: Perform in-depth vulnerability analysis using a hybrid engine that combines Static Analysis (SAST), Dynamic Analysis (DAST), and pattern matching. Since on-chain source code is often unavailable, the system is architected to operate directly on deployed runtime bytecode.
+* Report Findings: Aggregate, store, and present findings through an interactive web dashboard and a REST API, enabling seamless integration into modern developer and security workflows.
+
+*
+
+## 2. Software Requirements Specification (SRS)
+
+### 2.1 Product Perspective
+
+Project Sentinel is a modular, multi-stage security analysis pipeline designed for scalability and analytical depth. It operates as an independent service that connects to a blockchain node to acquire data. The system is architected to be comprehensive, ensuring no contract on a monitored blockchain is left uninspected. Its outputs are designed for integration into modern developer and security workflows via a dedicated web dashboard and REST API.
+
+![System Architecture Diagram](https://r2.flowith.net/files/png/LCZ10-blockchain_vulnerability_scanner_architecture_index_0@1024x1024.png "System Architecture Diagram")
+
+### 2.2 User Characteristics
+
+* Smart Contract Developers: Use the system to identify and fix vulnerabilities during the development lifecycle (via CI/CD integration).
+* Security Auditors: Leverage the tool for deep, automated analysis as part of comprehensive security audits.
+* Security Teams & Researchers: Use the dashboard and API to monitor the security posture of an entire blockchain ecosystem, track trends, and identify emerging threats.
+
+### 2.3 Functional Requirements (FR)
+
+| ID         | Feature          | Requirement Description                                                                                                                                     |
+| ---------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| FR-1.1 | Data Acquisition | The system shall connect to a specified blockchain full node via its RPC endpoint.                                                                          |
+| FR-1.2 | Data Acquisition | The system shall continuously monitor the blockchain for new blocks.                                                                                        |
+| FR-1.3 | Data Acquisition | The system shall inspect transactions within new blocks to identify contract creation transactions.                                                         |
+| FR-1.4 | Data Acquisition | Upon identifying a contract creation transaction, the system shall extract the newly deployed contract's address.                                           |
+| FR-1.5 | Data Acquisition | The system shall use the contract address to query the node and fetch its full runtime bytecode.                                                            |
+| FR-1.6 | Data Acquisition | The system shall place the fetched bytecode and its associated address into a processing queue for the analysis engine.                                     |
+| FR-2.1 | Analysis Engine  | The system shall be capable of converting raw EVM bytecode into a more human-readable, high-level representation.                                           |
+| FR-2.2 | Analysis Engine  | The system shall generate multiple Intermediate Representations (IRs) from the input bytecode to facilitate different analysis techniques.                  |
+| FR-2.3 | Analysis Engine  | The system shall perform static analysis (SAST) on the generated IR for rapid screening of common vulnerabilities.                                          |
+| FR-2.4 | Analysis Engine  | The SAST module shall detect the "Interaction-before-Effect" pattern indicative of Re-entrancy vulnerabilities.                                         |
+| FR-2.5 | Analysis Engine  | The SAST module shall identify raw arithmetic operations in Solidity `<0.8.0` contracts without `SafeMath`, indicating Integer Overflow/Underflow risk. |
+| FR-2.6 | Analysis Engine  | The SAST module shall identify low-level calls (`.call()`, etc.) where the return value is not checked, indicating an Unchecked External Call.          |
+| FR-2.7 | Analysis Engine  | The system shall perform symbolic execution (DAST) on the contract bytecode to mathematically explore execution paths.                                      |
+| FR-2.8 | Analysis Engine  | The DAST module shall use a constraint solver to prove or disprove the existence of runtime vulnerabilities.                                                |
+| FR-2.9 | Analysis Engine  | The DAST module must be able to confirm the exploitability of vulnerabilities like Integer Overflow/Underflow.                                          |
+| FR-3.1 | Knowledge Base   | The system shall maintain a structured database of smart contract vulnerabilities it can detect.                                                            |
+| FR-3.2 | Knowledge Base   | For each vulnerability, the system shall store a description, detection strategy, and code examples.                                                        |
+| FR-3.3 | Knowledge Base   | The knowledge base must, at a minimum, include data for Re-entrancy, Integer Overflow/Underflow, and Unchecked External Calls.                              |
+| FR-3.4 | Knowledge Base   | The content of the Vulnerability Knowledge Base shall be accessible through the web dashboard.                                                              |
+| FR-4.1 | Reporting        | The system shall collect and aggregate findings from all analysis modules.                                                                                  |
+| FR-4.2 | Reporting        | The system shall de-duplicate redundant findings from different analyzers.                                                                                  |
+| FR-4.3 | Reporting        | Each finding shall be stored with metadata: severity, type, location, and remediation advice.                                                               |
+| FR-4.4 | Reporting        | All results shall be persisted in a structured database (e.g., PostgreSQL) for historical analysis.                                                         |
+
+### 2.4 Interface Requirements
+
+| ID        | Interface      | Requirement Description                                                                                             |
+| --------- | -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| UI-1  | User Interface | The dashboard shall provide an input field for users to specify a scan target (contract address or block range).    |
+| UI-2  | User Interface | The dashboard shall have a control to initiate the analysis process.                                                |
+| UI-3  | User Interface | The dashboard shall display a summary of scan results, including vulnerabilities and severities.                    |
+| UI-4  | User Interface | Users must be able to drill down from a summary result to view detailed information about a specific vulnerability. |
+| UI-5  | User Interface | The dashboard shall provide an interactive, searchable view of the Vulnerability Knowledge Base.                    |
+| API-1 | API            | The API shall provide secure, authenticated endpoints for accessing vulnerability data.                             |
+| API-2 | API            | The API must provide endpoints to retrieve scan results for a given contract or set of contracts.                   |
+| API-3 | API            | API data for a vulnerability must be in a structured format (JSON) and include metadata from `FR-4.3`.              |
+| API-4 | API            | The API must be designed to support integration with CI/CD pipelines and third-party systems.                       |
+
+### 2.5 Non-Functional Requirements (NFR)
+
+| ID          | Category        | Requirement Description                                                                                      |
+| ----------- | --------------- | ------------------------------------------------------------------------------------------------------------ |
+| NFR-1.1 | Performance     | The data acquisition layer must keep pace with new blocks on a major public blockchain.                      |
+| NFR-1.2 | Performance     | The analysis pipeline must be optimized for throughput, using rapid SAST screening before expensive DAST.    |
+| NFR-2.1 | Scalability     | The system architecture must be horizontally scalable to handle high-traffic blockchains.                    |
+| NFR-2.2 | Scalability     | The system must be extensible to support new blockchains with minimal architectural changes.                 |
+| NFR-2.3 | Scalability     | The analysis engine and knowledge base must be extensible to add new vulnerability detectors.                |
+| NFR-3.1 | Security        | All public-facing components must be secured against common web vulnerabilities (e.g., OWASP Top 10).        |
+| NFR-3.2 | Security        | Access to the API and dashboard must be protected by robust authentication and authorization.                |
+| NFR-4.1 | Reliability     | The contract discovery service must be highly reliable, ensuring no creation events are missed.              |
+| NFR-4.2 | Reliability     | The result aggregation logic must be robust to minimize false positives and provide high-confidence results. |
+| NFR-4.3 | Reliability     | The system shall be fault-tolerant; failure of a single analysis job must not halt the pipeline.             |
+| NFR-5.1 | Maintainability | Modular components shall be independently updatable, testable, and deployable.                               |
+| NFR-5.2 | Maintainability | All code and configurations, including vulnerability patterns, shall be managed in version control.          |
+
+*
+
+## 3. System Architecture
+
+The scanner operates through four distinct layers: Data Acquisition, Decompilation & Intermediate Representation, the Analysis Engine, and the Reporting & Alerting Layer.
+
+```mermaid
+graph TD
+    subgraph Data Acquisition Layer
+        A[Blockchain Node] -->|Tx Data| B(Contract Creation Monitor);
+        B -->|Contract Address| C(Bytecode Fetcher);
+    end
+
+    subgraph Decompilation & IR Layer
+        C -->|Raw Bytecode| D(Decompiler);
+        D -->|High-Level Code| E[Intermediate Representation Generator];
+    end
+
+    subgraph Analysis Engine
+        E -->|SlithIR, Datalog Facts, etc.| F(Static Analysis - SAST);
+        E -->|Bytecode / IR| G(Symbolic Execution - DAST);
+        E -->|Bytecode / IR| H(Formal Verification & Pattern Matching);
+    end
+
+    subgraph Reporting & Alerting Layer
+        F --> I{Vulnerability Aggregator};
+        G --> I;
+        H --> I;
+        I --> J[Results Database];
+        J --> K[Web Dashboard & API];
+        K --> L(CI/CD & Alerting);
+    end
+
+    style F fill:#f9f,stroke:#333,stroke-width:2px
+    style G fill:#ccf,stroke:#333,stroke-width:2px
+    style H fill:#cff,stroke:#333,stroke-width:2px
+```
+
+### 3.1 Data Acquisition Layer
+
+This layer is responsible for systematically identifying and retrieving smart contract bytecode across an entire blockchain.
+
+* Contract Discovery: A monitoring service connects to a blockchain node (via RPC) and scans new blocks to identify contract creation transactions.
+* Bytecode Extraction: Upon discovery, the service extracts the new contract's address and queries the node for its deployed runtime bytecode.
+
+### 3.2 Decompilation & Intermediate Representation (IR)
+
+This layer converts low-level EVM bytecode into a more analyzable, high-level format.
+
+* Decompilation: Raw bytecode is fed into decompilers (e.g., Heimdall-rs) to produce a readable, Solidity-like representation.
+* IR Generation: The code is translated into one or more Intermediate Representations (IRs), such as SlithIR (for static analysis) or Datalog facts (for pattern matching), which are critical for advanced analysis.
+
+### 3.3 Analysis Engine
+
+The core of the scanner is a hybrid analysis engine that leverages multiple security tools to maximize coverage and accuracy.
+
+* Static Analysis (SAST): A Slither-based tool performs a rapid initial screening of the IR to find a broad range of common bugs and anti-patterns.
+* Dynamic Analysis (DAST): A Mythril-based symbolic execution engine performs a deep path analysis to mathematically prove the existence of complex runtime vulnerabilities.
+* Pattern Matching: A Securify-based approach uses a query language over semantic facts to confirm specific vulnerability classes with high precision.
+
+### 3.4 Reporting & Alerting Layer
+
+This layer aggregates, stores, and presents the findings in a clear and actionable format.
+
+* Vulnerability Aggregation: Results from all analysis modules are collected, de-duplicated, and enriched with metadata (severity, SWC ID, remediation).
+* Data Persistence: Findings are stored in a structured database (PostgreSQL) for historical analysis and trend tracking.
+* Presentation & Integration: A web dashboard provides an interactive overview, while a REST API exposes data for integration into CI/CD pipelines and third-party tools.
+
+*
+
+## 4. Detailed Technical Specifications
+
+### 4.1 Data Acquisition Module
+
+Architectural Context: This module interfaces directly with blockchain nodes and serves as the producer for a message queue, decoupling data collection from analysis.
+
+```mermaid
+graph TD
+    subgraph Blockchain Network
+        A[EVM-Compatible Blockchain Node (RPC)]
+    end
+
+    subgraph Data Acquisition Module
+        B(Contract Creation Monitor) -- Polls for new blocks --> A;
+        A -- Returns block data --> B;
+        B -- Identifies contract creation tx --> C{Transaction Analysis};
+        C -- Extracts contract address --> D(Bytecode Fetcher);
+        D -- Requests bytecode --> A;
+        A -- Returns bytecode --> D;
+        D -- Publishes message --> E[Processing Queue (RabbitMQ/Kafka)];
+    end
+
+    subgraph Downstream (Analysis Engine)
+        E --> F[Decompilation & IR Layer];
+    end
+
+    style B fill:#e6f2ff,stroke:#333
+    style D fill:#e6f2ff,stroke:#333
+```
+
+Data Extraction Process:
+
+1. Poll for New Blocks: The `Contract Creation Monitor` calls `eth_blockNumber` to find new blocks to scan.
+2. Fetch Block Data: It calls `eth_getBlockByNumber` for each new block to retrieve all transactions.
+3. Identify Contract Creations: It iterates through transactions, identifying those where the `to` field is `null`.
+4. Retrieve Contract Address: It uses the transaction hash with `eth_getTransactionReceipt` to extract the `contractAddress`.
+5. Fetch Runtime Bytecode: The `Bytecode Fetcher` uses the `contractAddress` with `eth_getCode` to retrieve the deployed bytecode.
+6. Queue for Analysis: A standardized JSON message is constructed and published to the processing queue.
+
+Message Payload for Processing Queue:
+
+```json
+{
+  "chain_id": 1,
+  "contract_address": "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B",
+  "bytecode": "0x608060405234801561001057600080fd5b506101...",
+  "block_number": 18250000,
+  "transaction_hash": "0x1234...abcd",
+  "creation_timestamp": 1695843722,
+  "metadata": {
+    "source": "on-chain-monitor",
+    "retrieval_time": "2025-09-27T15:42:02Z"
+  }
+}
+```
+
+### 4.2 Analysis Engine
+
+Architectural Context: The engine consumes contract data, executes a suite of security analyses, and pushes structured findings to the Reporting Layer.
+
+Internal Processing Pipeline:
+
+```mermaid
+graph TD
+    A[Contract Message from Queue] --> B{IR Generation};
+    B -->|SlithIR, Datalog Facts| C[Stage 1: SAST Engine (Rapid Scan)];
+    C -->|Initial Findings & Triage| D{Triage & Prioritization};
+    D -->|Low-Risk Contracts| E[Push to Aggregator];
+    D -->|High-Risk/Complex Contracts| F[Stage 2: DAST Engine (Symbolic Execution)];
+    F -->|Deep Analysis Findings| G[Stage 3: Pattern Matching (Confirmation)];
+    C -->|Findings| H(Vulnerability Aggregator);
+    F -->|Findings| H;
+    G -->|Findings| H;
+    H -->|Consolidated Results| I[Reporting & Alerting Layer];
+
+    style C fill:#f9f,stroke:#333
+    style F fill:#ccf,stroke:#333
+    style G fill:#cff,stroke:#333
+```
+
+Vulnerability Detection Logic: The engine is equipped with detectors for the OWASP Smart Contract Top 10.
+
+| Vulnerability                  | Analysis Type          | Detection Strategy                                                                                                                                                                             |
+| ------------------------------ | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reentrancy                 | SAST, DAST             | SAST: Detects "Checks-Effects-Interactions" pattern violations. DAST: Symbolically executes paths to test if re-entry leads to an inconsistent state.                                  |
+| Access Control             | SAST                   | Identifies `public`/`external` functions modifying critical state without proper access control modifiers (`onlyOwner`) or `require` checks.                                                   |
+| Integer Overflow/Underflow | SAST, DAST             | SAST: Flags arithmetic on contracts with `pragma <0.8.0` not wrapped in `SafeMath`. DAST: Uses symbolic variables to mathematically solve for inputs that cause an overflow/underflow. |
+| Unchecked External Call    | SAST, Pattern Matching | SAST: Identifies low-level calls where the boolean return value is not used in a conditional statement.                                                                                    |
+| Denial of Service (DoS)    | SAST                   | Detects patterns like unbounded loops or revert-on-failed-send mechanisms that can lock contract functionality.                                                                                |
+
+Analysis Finding JSON Structure:
+
+```json
+{
+  "contract_address": "0xAb5801a7D398351b8bE11C439e05C5B3259aeC9B",
+  "chain_id": 1,
+  "vulnerability": {
+    "type": "Reentrancy",
+    "swc_id": "SWC-107",
+    "severity": "Critical",
+    "description": "A state-changing external call is made to a user-supplied address before the sender's balance is updated...",
+    "location": {
+      "function": "withdraw(uint256)",
+      "line_number": 23
+    },
+    "evidence": {
+      "snippet": "bool success = msg.sender.call{value: _amount}('');"
+    },
+    "remediation": {
+      "recommendation": "Apply the 'Checks-Effects-Interactions' pattern..."
+    }
+  },
+  "analysis_metadata": {
+    "engine_version": "1.1.0",
+    "detector_id": "SLITHER-REENTRANCY-1",
+    "analysis_timestamp": "2025-09-27T16:15:30Z"
+  }
+}
+```
+
+### 4.3 Reporting & UI Backend
+
+Architectural Role: This module sits between the Analysis Engine and the UI, consuming findings, persisting them in a PostgreSQL database, and exposing them via a REST API.
+
+Database Schema:
+
+```mermaid
+erDiagram
+    USERS ||--o{ SCANS : "initiates"
+    SCANS }o--o{ FINDINGS : "contains"
+    CONTRACTS ||--o{ FINDINGS : "has"
+    CHAINS ||--o{ CONTRACTS : "hosts"
+    VULNERABILITY_DEFINITIONS ||--o{ FINDINGS : "is instance of"
+
+    USERS { int id PK, varchar email UK, varchar api_key UK }
+    SCANS { uuid id PK, int user_id FK, varchar status }
+    CONTRACTS { varchar address PK, int chain_id PK, FK }
+    CHAINS { int id PK, varchar name UK }
+    VULNERABILITY_DEFINITIONS { varchar id PK, varchar name, text description_md, text remediation_md }
+    FINDINGS { uuid id PK, uuid scan_id FK, varchar contract_address FK, int chain_id FK, varchar vulnerability_id FK, jsonb location, jsonb evidence }
+```
+
+API Specification Summary:
+
+| Endpoint                                        | Method | Description                                                                                 |
+| ----------------------------------------------- | ------ | ------------------------------------------------------------------------------------------- |
+| `/api/v1/scans`                                 | `POST` | Initiates a new scan for a contract address or block range.                                 |
+| `/api/v1/scans/{scan_id}`                       | `GET`  | Retrieves the status and summary results for a specific scan.                               |
+| `/api/v1/scans/{scan_id}/findings`              | `GET`  | Retrieves a paginated list of all findings for a given scan.                                |
+| `/api/v1/contracts/{chain_id}/{address}/report` | `GET`  | Provides a complete, detailed report for a single contract.                                 |
+| `/api/v1/vulnerabilities/{vulnerability_id}`    | `GET`  | Retrieves the detailed educational content (in Markdown) for a specific vulnerability type. |
+
+Authentication: All API endpoints require an `Authorization: Bearer <user_api_key>` header.
+
+*
+
+## 5. User Interface Mockup & Design Philosophy
+
+### 5.1 UI Mockup
+
+The user interface is designed to provide clear, actionable insights at a glance, with powerful drill-down capabilities for detailed investigation.
+
+![Blockchain Security Scanner Dashboard](https://r2.flowith.net/files/png/YU0CK-blockchain_security_scanner_dashboard_index_0@1024x1024.png "Blockchain Security Scanner Dashboard")
+
+### 5.2 Design Philosophy
+
+* Action-Oriented Dashboard: The main dashboard provides an immediate summary of recent scans and a breakdown of vulnerabilities by severity, allowing security teams to prioritize efforts effectively.
+* Intuitive Drill-Down: Users can seamlessly navigate from a high-level overview (e.g., a "Critical" finding) to a specific vulnerability instance, viewing the affected contract, code location, and evidence.
+* Integrated Education: For every finding, the UI presents detailed educational content directly alongside the result. This contextual information—including a description, exploitation examples, and remediation advice—empowers developers to not only fix the issue but also understand the underlying principles, preventing future mistakes.
+* Flexible Scanning: The interface supports both targeted analysis of a single contract address and broad, exploratory scanning of a range of blockchain blocks, catering to different user needs.
+
+*
+
+## 6. High-Level Implementation Roadmap
+
+### 6.1 Development Philosophy
+
+Project Sentinel will be developed using an Agile, Iterative Methodology. An MVP-first approach will be used to build and validate the end-to-end pipeline, with subsequent phases enhancing analytical depth, user experience, and operational scalability.
+
+### 6.2 Key Development Phases
+
+1. Phase 1: Foundational Pipeline & Data Acquisition: Establish the data ingestion services to reliably and continuously pull smart contracts from a target blockchain.
+2. Phase 2: Hybrid Analysis Engine Implementation: Build the analytical core by integrating SAST, DAST, and pattern-matching tools.
+3. Phase 3: Results Processing, API, and UI/UX: Develop the backend for storing results and build the user-facing dashboard and REST API to make findings accessible.
+4. Phase 4: End-to-End Integration, Scalability & Refinement: Transition the system to a production-grade service through rigorous testing, performance optimization, and deployment on scalable infrastructure.
+
+### 6.3 Estimated Timeline
+
+```
++-------------------------------------------------+----------------------------------------------------------------------------------------------------------------+
+| Phase                                           | Timeline (Months)                                                                                              |
++-------------------------------------------------+----------------------------------------------------------------------------------------------------------------+
+|                                                 | 1         | 2         | 3         | 4         | 5         | 6         | 7         | 8         |
+|-------------------------------------------------|-----------|-----------|-----------|-----------|-----------|-----------|-----------|-----------|
+| P1: Foundational Pipeline & Data Acq. (6 weeks) | ##########| #####     |           |           |           |           |           |           |
+| P2: Hybrid Analysis Engine (10 weeks)           |           | ######    | ##########| ####      |           |           |           |           |
+| P3: Results Processing, API & UI/UX (8 weeks)   |           |           |           | ######    | ##########| ##        |           |           |
+| P4: Integration & Scalability (6 weeks)         |           |           |           |           |           | ########  | ######    |           |
+|-------------------------------------------------|-----------|-----------|-----------|-----------|-----------|-----------|-----------|-----------|
+| Milestones                                      |           |           |           |           |           |           |           |           |
+| - Data Ingestion Complete                       |           |     ▼     |           |           |           |           |           |           |
+| - Core Analysis Achieved                        |           |           |           |     ▼     |           |           |           |           |
+| - MVP Ready                                     |           |           |           |           |           |     ▼     |           |           |
+| - Production Readiness                          |           |           |           |           |           |           |      ▼    |           |
++-------------------------------------------------+----------------------------------------------------------------------------------------------------------------+
+```
+
+### 6.4 Risk Assessment & Mitigation
+
+| Category      | Risk Description                                                                                          | Likelihood | Impact | Mitigation Strategy                                                                                                                                                              |
+| ------------- | --------------------------------------------------------------------------------------------------------- | ---------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Technical | RPC Node Performance/Throttling: Public RPC nodes may rate-limit the data acquisition service.        | High       | Medium | Utilize dedicated, high-performance RPC services (e.g., Alchemy, Infura) and implement intelligent backoff/retry mechanisms.                                                     |
+| Technical | High False Positive/Negative Rate: The analysis engine may produce noisy results, eroding user trust. | Medium     | High   | Use the hybrid model to cross-validate findings (e.g., confirm SAST flags with DAST). Maintain a rigorous QA process for new detectors.                                          |
+| Technical | Scalability Bottlenecks: The volume of contracts and cost of DAST could create performance issues.    | Medium     | High   | Architect all services as stateless, scalable containers. Use asynchronous processing and a tiered analysis strategy (rapid SAST for all, expensive DAST for high-risk targets). |
+| Project   | Evolving Threat Landscape: New vulnerability classes could render detectors obsolete.                 | High       | High   | Design the analysis engine to be fully extensible. Allocate dedicated security research time for ongoing R\&D and implementation of new detectors.                               |
+
+​
